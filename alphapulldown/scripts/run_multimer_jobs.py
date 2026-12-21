@@ -171,7 +171,6 @@ def main(argv):
             "--cf_memory_gb": getattr(FLAGS, "cf_memory_gb", None),
             "--cf_diffusion_steps": getattr(FLAGS, "cf_diffusion_steps", None),
             "--cf_weights_dir": getattr(FLAGS, "cf_weights_dir", None),
-            "--cf_server_dir": getattr(FLAGS, "cf_server_dir", None),
             "--cf_extra_args": getattr(FLAGS, "cf_extra_args", None),
             "--cf_batch": getattr(FLAGS, "cf_batch", None),
         }
