@@ -151,7 +151,16 @@ def main(argv):
             "--fold_backend": fold_backend,
             "--protein_delimiter": FLAGS.protein_delimiter,
             "--use_ap_style": True,
-            "--num_cycle": FLAGS.num_cycle,
+            # The binaries read --num_recycles and ignore --num_cycle, so the recycle
+            # count must be forwarded under that name or the fold silently takes
+            # run_structure_prediction's own default instead of what was asked. An
+            # explicit --num_recycles wins; otherwise the wrapper's --num_cycle is
+            # mapped onto it, as the alphafold3 branch above does.
+            "--num_recycles": (
+                FLAGS.num_recycles
+                if FLAGS["num_recycles"].present
+                else FLAGS.num_cycle
+            ),
             "--model_names": FLAGS.model_names,
             "--compress_result_pickles": FLAGS.compress_result_pickles,
             "--num_diffusion_samples": getattr(FLAGS, "num_diffusion_samples", None),
@@ -162,6 +171,7 @@ def main(argv):
             "--cf_memory_gb": getattr(FLAGS, "cf_memory_gb", None),
             "--cf_diffusion_steps": getattr(FLAGS, "cf_diffusion_steps", None),
             "--cf_weights_dir": getattr(FLAGS, "cf_weights_dir", None),
+            "--cf_server_dir": getattr(FLAGS, "cf_server_dir", None),
             "--cf_extra_args": getattr(FLAGS, "cf_extra_args", None),
             "--cf_batch": getattr(FLAGS, "cf_batch", None),
         }
