@@ -33,6 +33,7 @@ class FoldingBackendManager:
                 "alphafold3": "alphapulldown.folding_backend.alphafold3_backend:AlphaFold3Backend",
                 "unifold": "alphapulldown.folding_backend.unifold_backend:UnifoldBackend",
                 "alphalink": "alphapulldown.folding_backend.alphalink_backend:AlphaLinkBackend",
+                "colabfold_cuda": "alphapulldown.folding_backend.colabfold_cuda_backend:ColabFoldCudaBackend",
             }
         )
 
