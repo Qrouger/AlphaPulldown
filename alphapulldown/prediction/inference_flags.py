@@ -43,10 +43,21 @@ AF3_FLAGS = frozenset({
     "convert_to_modelcif",
 })
 
+# The colabfold-cuda binaries. They carry their own weights and their own sampler, so
+# they take the model/recycle/sample knobs of both AlphaFold families plus the flags
+# that say where the binaries are and how much device memory a fold may use.
+CF_CUDA_FLAGS = frozenset({
+    "cf_binary_dir", "cf_layout", "cf_memory_gb", "cf_diffusion_steps",
+    "cf_weights_dir", "cf_extra_args", "cf_batch",
+    "num_cycle", "num_recycles", "num_diffusion_samples", "num_seeds",
+    "model_names", "save_distogram", "compress_result_pickles", "use_ap_style",
+})
+
 FLAGS_BY_BACKEND: Mapping[str, frozenset] = {
     "alphafold2": COMMON_FLAGS | AF2_LIKE_FLAGS,
     "alphalink": COMMON_FLAGS | AF2_LIKE_FLAGS | ALPHALINK_EXTRA_FLAGS,
     "alphafold3": COMMON_FLAGS | AF3_FLAGS,
+    "colabfold_cuda": COMMON_FLAGS | CF_CUDA_FLAGS,
 }
 
 
@@ -83,6 +94,24 @@ _MODEL_FLAG_SOURCES: Mapping[str, str] = {
     "dropout": "dropout",
 }
 
+# Read only when the colabfold-cuda backend is the one selected. Kept out of
+# _MODEL_FLAG_SOURCES on purpose: that mapping is read for every backend, so a key
+# there must exist on every invocation object, and these exist only where the
+# colabfold-cuda flags are defined.
+_CF_CUDA_FLAG_SOURCES: Mapping[str, str] = {
+    "cf_binary_dir": "cf_binary_dir",
+    "cf_layout": "cf_layout",
+    "cf_memory_gb": "cf_memory_gb",
+    "cf_diffusion_steps": "cf_diffusion_steps",
+    "cf_weights_dir": "cf_weights_dir",
+    "cf_extra_args": "cf_extra_args",
+    "cf_batch": "cf_batch",
+}
+
+# The colabfold-cuda model a fold takes when the invocation names none. The
+# AlphaFold-Multimer v3 checkpoint, because AlphaPulldown's folds are complexes.
+CF_CUDA_DEFAULT_MODEL = "model_1_multimer_v3"
+
 _POSTPROCESS_FLAG_SOURCES: Mapping[str, str] = {
     "compress_pickles": "compress_result_pickles",
     "remove_pickles": "remove_result_pickles",
@@ -97,7 +126,9 @@ _POSTPROCESS_FLAG_SOURCES: Mapping[str, str] = {
 
 # Keys a backend's setup() may legitimately be given. Backends ignore what they do not
 # use, so this set is the only thing standing between a mistyped key and silence.
-MODEL_CONFIGURATION_KEYS = frozenset(_MODEL_FLAG_SOURCES) | {
+MODEL_CONFIGURATION_KEYS = frozenset(_MODEL_FLAG_SOURCES) | frozenset(
+    _CF_CUDA_FLAG_SOURCES
+) | {
     "model_name",
     # added for AlphaFold2 multimer batches
     "msa_depth_scan",
@@ -112,9 +143,23 @@ def model_flags(flags: Any) -> Dict[str, Any]:
         key: getattr(flags, attribute)
         for key, attribute in _MODEL_FLAG_SOURCES.items()
     }
-    configuration["model_name"] = (
-        "multimer_af2_crop" if flags.fold_backend == "alphalink" else "monomer_ptm"
-    )
+    if flags.fold_backend == "alphalink":
+        configuration["model_name"] = "multimer_af2_crop"
+    elif flags.fold_backend == "colabfold_cuda":
+        # The binaries name a checkpoint, not a family: the generic "monomer_ptm" of
+        # the AlphaFold 2 backend is not one of theirs and would be refused by name.
+        named = getattr(flags, "model_names", None) or ()
+        configuration["model_name"] = (
+            str(named[0]) if named else CF_CUDA_DEFAULT_MODEL
+        )
+        configuration.update(
+            {
+                key: getattr(flags, attribute)
+                for key, attribute in _CF_CUDA_FLAG_SOURCES.items()
+            }
+        )
+    else:
+        configuration["model_name"] = "monomer_ptm"
     return configuration
 
 

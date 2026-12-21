@@ -280,6 +280,10 @@ class PreparedPredictionAdapter:
             return random.randrange(sys.maxsize // count)
         if self._fold_backend == "alphafold3":
             return random.randrange(2**32 - 1)
+        if self._fold_backend == "colabfold_cuda":
+            # The binaries take a 32-bit seed (--seed, 0 to 4294967295); a larger one
+            # is refused, so sys.maxsize would fail every fold.
+            return random.randrange(2**32 - 1)
         return random.randrange(sys.maxsize)
 
     def predict(self, session: _AlphaPulldownSession, job: PredictionJob) -> None:
@@ -369,6 +373,9 @@ class AlphaPulldownPredictionAdapter:
             model_count = len(session.backend_values["model_runners"])
             return random.randrange(sys.maxsize // model_count)
         if self._flags.fold_backend == "alphafold3":
+            return random.randrange(2**32 - 1)
+        if self._flags.fold_backend == "colabfold_cuda":
+            # The binaries take a 32-bit seed; sys.maxsize would be refused.
             return random.randrange(2**32 - 1)
         return random.randrange(sys.maxsize)
 
