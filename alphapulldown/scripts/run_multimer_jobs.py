@@ -138,6 +138,33 @@ def main(argv):
             "--debug_templates": getattr(FLAGS, "debug_templates", None),
             "--debug_msas": getattr(FLAGS, "debug_msas", None),
         }
+    elif fold_backend == "colabfold_cuda":
+        # Only the flags the binaries read. The AlphaFold 2 relax, pickle-pruning and
+        # multimeric-template flags have no counterpart there, and
+        # run_structure_prediction refuses a flag its backend does not accept, so
+        # forwarding them would fail every job rather than be ignored.
+        constant_args = {
+            "--input": None,
+            "--output_directory": FLAGS.output_path,
+            "--data_directory": model_dir,
+            "--features_directory": FLAGS.monomer_objects_dir,
+            "--fold_backend": fold_backend,
+            "--protein_delimiter": FLAGS.protein_delimiter,
+            "--use_ap_style": True,
+            "--num_cycle": FLAGS.num_cycle,
+            "--model_names": FLAGS.model_names,
+            "--compress_result_pickles": FLAGS.compress_result_pickles,
+            "--num_diffusion_samples": getattr(FLAGS, "num_diffusion_samples", None),
+            "--num_seeds": getattr(FLAGS, "num_seeds", None),
+            "--save_distogram": getattr(FLAGS, "save_distogram", None),
+            "--cf_binary_dir": getattr(FLAGS, "cf_binary_dir", None),
+            "--cf_layout": getattr(FLAGS, "cf_layout", None),
+            "--cf_memory_gb": getattr(FLAGS, "cf_memory_gb", None),
+            "--cf_diffusion_steps": getattr(FLAGS, "cf_diffusion_steps", None),
+            "--cf_weights_dir": getattr(FLAGS, "cf_weights_dir", None),
+            "--cf_extra_args": getattr(FLAGS, "cf_extra_args", None),
+            "--cf_batch": getattr(FLAGS, "cf_batch", None),
+        }
     else:
         constant_args = {
             "--input": None,

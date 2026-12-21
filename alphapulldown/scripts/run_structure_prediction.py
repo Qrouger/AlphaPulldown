@@ -219,6 +219,39 @@ flags.DEFINE_boolean('use_gpu_relax', True,
 flags.DEFINE_string('protein_delimiter', '+', 'Delimiter for proteins of a single fold.')
 flags.DEFINE_string('fold_backend', 'alphafold2',
                     'Folding backend that should be used for structure prediction.')
+
+# colabfold-cuda (--fold_backend=colabfold_cuda): inference through the native CUDA
+# binaries cf-af2 / cf-af3 instead of JAX. Features, pairing and analysis are
+# unchanged; only the fold moves, and its numbers are close to but not identical to
+# the Python implementations'.
+flags.DEFINE_string(
+    'cf_binary_dir', None,
+    'Directory holding the colabfold-cuda binaries (cf-af2, cf-af3), i.e. the top of'
+    ' a built checkout. Default: find them on PATH.')
+flags.DEFINE_enum(
+    'cf_layout', None, ['af2', 'af3'],
+    'Which output layout colabfold-cuda results are published as. "af2" writes'
+    ' ranking_debug.json, ranked_0.pdb and a result pickle; "af3" writes'
+    ' <job>_model.cif and its confidence JSONs. Default: the family of --model_names.')
+flags.DEFINE_float(
+    'cf_memory_gb', None,
+    'Hold each cf-af3 fold to this much device memory (its --memory), so its'
+    ' memory-saving paths for long inputs take over sooner. cf-af2 ignores it.')
+flags.DEFINE_integer(
+    'cf_diffusion_steps', None,
+    'Diffusion steps for cf-af3 (its --steps; the model default is 200). Use 100 for'
+    ' long inputs, as colabfold-cuda recommends.')
+flags.DEFINE_string(
+    'cf_weights_dir', None,
+    'Where colabfold-cuda keeps its weights (its --weights-dir). Default:'
+    ' ~/.cache/localfold, downloaded on first use.')
+flags.DEFINE_string(
+    'cf_extra_args', None,
+    'Further arguments passed verbatim to the binary, e.g. "--no-fp8 --gpus=2".')
+flags.DEFINE_boolean(
+    'cf_batch', True,
+    'Fold every job of one call in a single invocation (the binaries\' --batch), so'
+    ' the weights load and CUDA starts once instead of once per fold.')
 flags.DEFINE_boolean(
     'debug_templates', False,
     'If set, save backend-specific template debug artifacts. AF3 writes generated'
@@ -370,7 +403,13 @@ def main(argv):
 
             # Flags for THIS object, not for whichever fold happens to come last.
             object_model_flags = default_model_flags.copy()
-            if isinstance(obj, MultimericObject):
+            # colabfold-cuda names a checkpoint, not a family: "multimer" is not one of
+            # its models and would be refused by name. Its complex/monomer choice is
+            # the checkpoint itself, given by --model_names.
+            if (
+                isinstance(obj, MultimericObject)
+                and FLAGS.fold_backend != "colabfold_cuda"
+            ):
                 object_model_flags.update({
                     "model_name": "multimer",
                     "msa_depth_scan": FLAGS.msa_depth_scan,
