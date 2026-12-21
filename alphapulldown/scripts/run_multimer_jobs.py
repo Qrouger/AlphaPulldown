@@ -11,7 +11,13 @@ from absl import app, logging, flags
 import os
 import sys
 import jax
-gpus = jax.local_devices(backend='gpu')
+# Opening a CUDA context here costs about 430 MB in every process, whatever backend the
+# run turns out to use, and `gpus` is read nowhere: the assignment is for that side
+# effect alone. A backend that does not fold through JAX has no use for it, and a caller
+# scheduling several jobs on one card pays it twice a job -- here and in the wrapper.
+# ALPHAPULLDOWN_EAGER_GPU=0 skips it; unset, nothing changes.
+if os.environ.get("ALPHAPULLDOWN_EAGER_GPU", "1") != "0":
+    gpus = jax.local_devices(backend='gpu')
 from alphapulldown.scripts.run_structure_prediction import FLAGS
 from alphapulldown.utils.modelling_setup import parse_fold
 from alphapulldown.utils.output_paths import derive_af3_job_name_from_json
