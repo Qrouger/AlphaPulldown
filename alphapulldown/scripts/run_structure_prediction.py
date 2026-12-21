@@ -246,6 +246,13 @@ flags.DEFINE_string(
     'Where colabfold-cuda keeps its weights (its --weights-dir). Default:'
     ' ~/.cache/localfold, downloaded on first use.')
 flags.DEFINE_string(
+    'cf_server_dir', None,
+    'Fold through a colabfold-cuda server already holding the weights, instead of'
+    ' starting the binary afresh for every fold (its --server). Start one with'
+    ' "cf-af3 --serve=<dir> --model=<model>". The server owns the model, its weights'
+    ' and its memory budget, so --model_names, --cf_weights_dir and --cf_memory_gb'
+    ' are not sent with a served fold.')
+flags.DEFINE_string(
     'cf_extra_args', None,
     'Further arguments passed verbatim to the binary, e.g. "--no-fp8 --gpus=2".')
 flags.DEFINE_boolean(
