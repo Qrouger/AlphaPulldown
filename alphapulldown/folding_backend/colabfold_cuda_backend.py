@@ -103,11 +103,17 @@ class CfRunner:
     weights_dir: Path | None = None
     save_distogram: bool = True
     batch: bool = True
+    server_dir: Path | None = None
     extra_args: tuple[str, ...] = ()
 
     @property
     def is_af2(self) -> bool:
         return self.binary.name == AF2_BINARY
+
+    @property
+    def is_served(self) -> bool:
+        """Whether folds go to a server that already holds the weights."""
+        return self.server_dir is not None
 
     @property
     def overridden_flags(self) -> frozenset[str]:
@@ -137,14 +143,19 @@ class CfRunner:
                 return
             arguments.append(flag if value is True else f"{flag}={value}")
 
-        add("--model", self.model)
+        # A served job carries only its own settings: the model, where its weights came
+        # from and how much memory they may take belong to the server that holds them,
+        # and are fixed when it starts.
+        if not self.is_served:
+            add("--model", self.model)
+            add("--weights-dir", self.weights_dir)
         add("--recycles", self.num_recycles)
-        add("--weights-dir", self.weights_dir)
         add("--save-distogram", True if self.save_distogram else None)
         if not self.is_af2:
             add("--samples", self.num_diffusion_samples)
             add("--steps", self.diffusion_steps)
-            add("--memory", self.memory_gb)
+            if not self.is_served:
+                add("--memory", self.memory_gb)
         arguments.extend(self.extra_args)
         return arguments
 
@@ -243,6 +254,7 @@ class ColabFoldCudaBackend(FoldingBackend):
         cf_memory_gb: float | None = None,
         cf_diffusion_steps: int | None = None,
         cf_weights_dir: str | None = None,
+        cf_server_dir: str | None = None,
         cf_extra_args: str | None = None,
         cf_batch: bool = True,
         num_cycle: int | None = None,
@@ -272,6 +284,16 @@ class ColabFoldCudaBackend(FoldingBackend):
         binary = resolve_binary(model_name, cf_binary_dir)
         is_af2 = binary.name == AF2_BINARY
 
+        server_dir = Path(cf_server_dir).expanduser() if cf_server_dir else None
+        if server_dir is not None and not server_dir.is_dir():
+            # Said here rather than as the client's own refusal per fold: the server is
+            # started outside this process and a job cannot bring one up.
+            raise ColabFoldCudaError(
+                f"--cf_server_dir={server_dir} is not a directory, so no server is "
+                f"listening there. Start one with:\n"
+                f"  {binary} --serve={server_dir} --model={model_name}"
+            )
+
         layout = cf_layout or ("af2" if is_af2 else "af3")
         if layout not in LAYOUTS:
             raise ColabFoldCudaError(
@@ -293,14 +315,17 @@ class ColabFoldCudaBackend(FoldingBackend):
             memory_gb=None if is_af2 else cf_memory_gb,
             weights_dir=Path(cf_weights_dir).expanduser() if cf_weights_dir else None,
             save_distogram=bool(return_distogram),
-            batch=bool(cf_batch),
+            # A batch exists to load the weights once; a server already holds them.
+            batch=bool(cf_batch) and server_dir is None,
+            server_dir=server_dir,
             extra_args=tuple(shlex.split(cf_extra_args or "")),
         )
         logging.info(
-            "colabfold-cuda backend: %s, model %s, %s layout",
+            "colabfold-cuda backend: %s, model %s, %s layout%s",
             runner.binary,
             runner.model,
             runner.layout,
+            f", served from {server_dir}" if server_dir is not None else "",
         )
         return {"runner": runner}
 
@@ -376,8 +401,10 @@ class ColabFoldCudaBackend(FoldingBackend):
 
     @staticmethod
     def _fold_one(runner: CfRunner, fold: _PreparedFold) -> None:
-        command = [
-            str(runner.binary),
+        command = [str(runner.binary)]
+        if runner.server_dir is not None:
+            command.append(f"--server={runner.server_dir}")
+        command += [
             f"--job={fold.job_path}",
             f"--out={fold.out_path}",
             *runner.fold_arguments(),
