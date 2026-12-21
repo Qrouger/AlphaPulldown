@@ -27,12 +27,14 @@ complex fold on a small card at all.
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import time
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
@@ -67,6 +69,9 @@ AF3_BINARY = "cf-af3"
 # What a fold writes, by layout. 'af2' publishes ranking_debug.json, ranked_0.pdb and
 # a result pickle; 'af3' publishes <job>_model.cif and its confidence JSONs.
 LAYOUTS = ("af2", "af3")
+
+#: Lines of the binary's own output carried in a refusal.
+TAIL_LINES = 80
 
 # AlphaPulldown names a model family where the binaries name a checkpoint. A family
 # reaching this backend means no checkpoint was asked for, so it becomes that
@@ -104,22 +109,42 @@ class CfRunner:
     def is_af2(self) -> bool:
         return self.binary.name == AF2_BINARY
 
+    @property
+    def overridden_flags(self) -> frozenset[str]:
+        """The flag names ``extra_args`` already sets.
+
+        The binaries parse their arguments in a plain loop, so a flag given twice
+        is read twice and the last one silently wins. A reader of the command line
+        then cannot tell which value the fold actually used, so every flag this
+        class knows how to write is written exactly once: a flag named in
+        ``extra_args`` is left to ``extra_args``, which is what makes a setting this
+        class has no field for overridable without a duplicate.
+        """
+        return frozenset(
+            argument.split("=", 1)[0]
+            for argument in self.extra_args
+            if argument.startswith("-")
+        )
+
     def fold_arguments(self) -> list[str]:
         """The flags that apply to every fold, in the binaries' own spelling."""
-        arguments = [f"--model={self.model}"]
-        if self.num_recycles is not None:
-            arguments.append(f"--recycles={self.num_recycles}")
-        if self.weights_dir is not None:
-            arguments.append(f"--weights-dir={self.weights_dir}")
-        if self.save_distogram:
-            arguments.append("--save-distogram")
+        overridden = self.overridden_flags
+        arguments: list[str] = []
+
+        def add(flag: str, value: object = None) -> None:
+            """Write ``flag`` unless ``extra_args`` already states it."""
+            if flag in overridden or value is None:
+                return
+            arguments.append(flag if value is True else f"{flag}={value}")
+
+        add("--model", self.model)
+        add("--recycles", self.num_recycles)
+        add("--weights-dir", self.weights_dir)
+        add("--save-distogram", True if self.save_distogram else None)
         if not self.is_af2:
-            if self.num_diffusion_samples is not None:
-                arguments.append(f"--samples={self.num_diffusion_samples}")
-            if self.diffusion_steps is not None:
-                arguments.append(f"--steps={self.diffusion_steps}")
-            if self.memory_gb is not None:
-                arguments.append(f"--memory={self.memory_gb}")
+            add("--samples", self.num_diffusion_samples)
+            add("--steps", self.diffusion_steps)
+            add("--memory", self.memory_gb)
         arguments.extend(self.extra_args)
         return arguments
 
@@ -153,26 +178,46 @@ def resolve_binary(model: str, binary_dir: str | os.PathLike[str] | None) -> Pat
 def _run(command: Sequence[str], *, cwd: Path | None = None) -> None:
     """Run one binary invocation, raising with its own output when it refuses.
 
-    The binaries report a refusal as one ``Error:`` line and a nonzero exit, so the
-    tail of their output is the diagnosis and is kept in the exception rather than
-    left in a log the caller may not read.
+    No terminal is given: asked to accept a model's licence, ``cf-af3`` prompts (y/N)
+    where it has one, and a fold inside a pipeline would wait on a keystroke nobody is
+    there to type -- its prompt having gone to the log with the rest of its output.
+    Without a terminal it stops instead and names the flag that accepts the terms,
+    which is a refusal the caller can read and act on.
+
+    Their output is relayed to the log as it arrives and the last lines are kept, so
+    progress is visible while the fold runs and a refusal -- reported as one ``Error:``
+    line and a nonzero exit -- travels in the exception rather than being left in a log
+    the caller may not read.
     """
     logging.info("colabfold-cuda: %s", " ".join(shlex.quote(part) for part in command))
-    completed = subprocess.run(
+    started = time.monotonic()
+    tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
+    process = subprocess.Popen(
         list(command),
         cwd=str(cwd) if cwd else None,
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
-        check=False,
+        bufsize=1,
     )
-    if completed.returncode != 0:
-        tail = (completed.stdout or "") + (completed.stderr or "")
+    # Relayed line by line rather than captured, so a fold that is merely slow can be
+    # told apart from one that has stopped: a long fold otherwise prints nothing at all
+    # until it exits, and the caller is left watching an idle log.
+    with process.stdout as stream:  # type: ignore[union-attr]
+        for line in stream:
+            line = line.rstrip("\n")
+            tail.append(line)
+            logging.info("cf: %s", line)
+    returncode = process.wait()
+    logging.info(
+        "%s finished in %.1f s", Path(command[0]).name, time.monotonic() - started
+    )
+    if returncode != 0:
         raise ColabFoldCudaError(
-            f"{Path(command[0]).name} exited {completed.returncode}.\n"
-            f"{tail.strip()[-4000:]}"
+            f"{Path(command[0]).name} exited {returncode}.\n"
+            + "\n".join(tail).strip()[-4000:]
         )
-    if completed.stdout:
-        logging.info(completed.stdout.strip()[-4000:])
 
 
 @dataclasses.dataclass
@@ -300,6 +345,21 @@ class ColabFoldCudaBackend(FoldingBackend):
             job = build_job(name=name, chains=chains, seeds=seeds)
             job_path = write_job(job, job_dir / f"{name}.json")
             sequences = [chain.sequence for chain in chains]
+            # What the binary has to read before it can say anything of its own: it
+            # prints its first line only once the alignments are featurised, so a deep
+            # MSA looks like a hang. Stating the size here gives that wait a cause.
+            logging.info(
+                "%s: %d chains, %d residues, %d alignment rows, job file %.1f MB (%s)",
+                name,
+                len(chains),
+                sum(len(chain.sequence) for chain in chains),
+                sum(
+                    chain.unpaired_msa.count(">") + chain.paired_msa.count(">")
+                    for chain in chains
+                ),
+                job_path.stat().st_size / 1e6,
+                job_path,
+            )
 
         suffix = ".pdb" if runner.layout == "af2" else ".cif"
         out_path = output_dir / f"{name}{suffix}"
