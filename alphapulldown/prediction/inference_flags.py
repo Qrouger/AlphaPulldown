@@ -48,7 +48,7 @@ AF3_FLAGS = frozenset({
 # that say where the binaries are and how much device memory a fold may use.
 CF_CUDA_FLAGS = frozenset({
     "cf_binary_dir", "cf_layout", "cf_memory_gb", "cf_diffusion_steps",
-    "cf_weights_dir", "cf_server_dir", "cf_extra_args", "cf_batch",
+    "cf_weights_dir", "cf_extra_args", "cf_batch",
     "num_cycle", "num_recycles", "num_diffusion_samples", "num_seeds",
     "model_names", "save_distogram", "compress_result_pickles", "use_ap_style",
 })
@@ -104,7 +104,6 @@ _CF_CUDA_FLAG_SOURCES: Mapping[str, str] = {
     "cf_memory_gb": "cf_memory_gb",
     "cf_diffusion_steps": "cf_diffusion_steps",
     "cf_weights_dir": "cf_weights_dir",
-    "cf_server_dir": "cf_server_dir",
     "cf_extra_args": "cf_extra_args",
     "cf_batch": "cf_batch",
 }
