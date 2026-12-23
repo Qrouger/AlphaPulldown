@@ -618,6 +618,137 @@ def translate_af2_individual_chain_features_to_af3_msas_with_stats(
     )
 
 
+# AlphaFold's own residue order (``restypes_with_x_and_gap``). A chain's own features
+# hold HHblits ids, but ``feature_processing.process_final`` converts a multimer's
+# merged features to this one (``_correct_msa_restypes``), and the two orders share
+# their gap and X ids: read in the wrong one, every row decodes to a plausible
+# sequence of the wrong residues, and the fold runs on a deep alignment of nonsense.
+AF_AATYPE_TO_A3M = tuple("ARNDCQEGHILKMFPSTWYVX-")
+
+
+def _merged_msa_in_hhblits_order(
+    merged_msa: np.ndarray, chain_sequences: Sequence[str]
+) -> np.ndarray:
+    """A merged complex MSA in HHblits ids, whichever order it was written in.
+
+    Nothing in the matrix says which residue order it holds, so its first row -- the
+    complex's query -- is what decides: it decodes to the query sequence under one
+    order only.
+    """
+    merged_msa = np.asarray(merged_msa)
+    if merged_msa.ndim != 2 or merged_msa.shape[0] == 0:
+        return merged_msa
+
+    query = "".join(chain_sequences)
+    for alphabet in (AF2_ID_TO_A3M, AF_AATYPE_TO_A3M):
+        if merged_msa.shape[1] != len(query):
+            break
+        try:
+            decoded = "".join(alphabet[int(value)] for value in merged_msa[0])
+        except IndexError:
+            continue
+        if decoded != query:
+            continue
+        if alphabet is AF2_ID_TO_A3M:
+            return merged_msa
+        table = np.array(
+            [AF2_ID_TO_A3M.index(letter) for letter in alphabet],
+            dtype=merged_msa.dtype,
+        )
+        return np.take(table, merged_msa)
+
+    raise ValueError(
+        "The merged MSA's first row is not this complex's query sequence, in "
+        "HHblits order or in AlphaFold's own: which residue each value stands for "
+        "cannot be told, and writing the rows would guess at it."
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class Af2ComplexChainA3ms:
+    """One chain's share of a merged complex MSA, as the two blocks AF2 folds on."""
+
+    paired_a3m: str
+    unpaired_a3m: str
+
+
+def split_af2_complex_msa_into_chain_a3ms(
+    merged_msa: np.ndarray,
+    chain_sequences: Sequence[str],
+    *,
+    num_alignments: int | np.ndarray | None = None,
+    deletion_matrix: np.ndarray | None = None,
+    asym_id: np.ndarray | None = None,
+) -> tuple[Af2ComplexChainA3ms, ...]:
+    """Split AF2's merged complex MSA into its paired and unpaired blocks, by chain.
+
+    AlphaFold 2 folds a complex on a paired block -- a species' row in one chain sits
+    at the same row index as that species' row in every other chain -- above a
+    block-diagonal unpaired block. An AlphaPulldown multimer's merged MSA is that
+    matrix, already paired by species, deduplicated and cropped, which is what makes
+    it the faithful source: the pairing is AlphaFold's own, not one rebuilt here.
+
+    A row covering two chains or more is a paired row; a row covering one is that
+    chain's own. Returned per chain and in the merged matrix's row order, so a binary
+    given one alignment per chain reassembles the matrix AlphaFold 2 would have
+    folded. A chain with no row of a kind gets an empty string for that block.
+    """
+    prepared = _prepare_complex_msa(
+        merged_msa=_merged_msa_in_hhblits_order(merged_msa, chain_sequences),
+        chain_sequences=chain_sequences,
+        num_alignments=num_alignments,
+        deletion_matrix=deletion_matrix,
+        asym_id=asym_id,
+    )
+    blocks = prepared.chain_blocks
+    deletions = prepared.deletion_blocks
+    if not blocks:
+        return ()
+
+    row_count = blocks[0].shape[0]
+    occupied = [
+        [not np.all(block[row_index] == AF2_GAP_ID) for block in blocks]
+        for row_index in range(row_count)
+    ]
+    paired_rows = [
+        row_index for row_index in range(row_count) if sum(occupied[row_index]) >= 2
+    ]
+
+    split: list[Af2ComplexChainA3ms] = []
+    for position, (sequence, block, deletion) in enumerate(
+        zip(chain_sequences, blocks, deletions, strict=True)
+    ):
+        own_rows = [
+            row_index
+            for row_index in range(row_count)
+            if sum(occupied[row_index]) == 1 and occupied[row_index][position]
+        ]
+        split.append(
+            Af2ComplexChainA3ms(
+                paired_a3m=_rows_to_a3m(sequence, block, deletion, paired_rows),
+                unpaired_a3m=_rows_to_a3m(sequence, block, deletion, own_rows),
+            )
+        )
+    return tuple(split)
+
+
+def _rows_to_a3m(
+    sequence: str,
+    msa_rows: np.ndarray,
+    deletion_rows: np.ndarray,
+    row_indices: Sequence[int],
+) -> str:
+    """The named rows of one chain's block as an A3M, the query row first."""
+    if not row_indices:
+        return ""
+    indices = list(row_indices)
+    return _chain_rows_to_a3m(
+        sequence=sequence,
+        msa_rows=msa_rows[indices],
+        deletion_rows=deletion_rows[indices],
+    )
+
+
 def translate_af2_complex_msa_to_af3_unpaired_chain_msas_with_stats(
     merged_msa: np.ndarray,
     chain_sequences: Sequence[str],
