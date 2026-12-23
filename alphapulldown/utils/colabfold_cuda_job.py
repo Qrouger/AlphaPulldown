@@ -18,6 +18,14 @@ Two things here are easy to get wrong in a way nothing reports:
   same rows are written out as A3M files by :func:`write_chain_alignments` and named
   with ``--a3m``/``--paired-a3m``, which keeps the fold on AlphaPulldown's own MSAs
   instead of a fresh search.
+* **``--paired-a3m`` is read row by row, and the job's ``pairedMsa`` is not paired.**
+  A chain's ``pairedMsa`` holds its UniProt rows in its own order; AlphaFold 3 pairs
+  them by the species in their headers, where ``cf-af2`` takes row *i* of one chain as
+  the partner of row *i* of the next. Handing it those rows as they stand pairs
+  unrelated organisms and costs the complex the co-evolution signal it is folded for.
+  The paired rows therefore come from the multimer's own merged MSA, which
+  AlphaPulldown has already paired with AlphaFold's own code; without one, the chains
+  are folded unpaired rather than mis-paired.
 * **A homo-oligomer is several chains, not one.** AlphaPulldown repeats an interactor
   per copy; each copy becomes its own chain with its own id, and shares the
   alignment of the interactor it came from.
@@ -32,6 +40,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from alphapulldown.utils.af2_to_af3_msa import (
+    split_af2_complex_msa_into_chain_a3ms,
     translate_af2_individual_chain_features_to_af3_msas_with_stats,
 )
 
@@ -223,8 +232,44 @@ def chain_alignments(job: Mapping[str, Any]) -> list[ChainAlignment]:
     return alignments
 
 
+def complex_chain_a3ms(
+    *, feature_dict: Any, sequences: Sequence[str]
+) -> tuple[tuple[str, str], ...] | None:
+    """``(paired, unpaired)`` A3M per chain from a multimer's merged MSA, or None.
+
+    ``feature_dict`` is a :class:`MultimericObject`'s own: the merged complex MSA
+    AlphaPulldown paired, deduplicated and cropped with AlphaFold's code, which is the
+    only place a paired row's partner is known. None where there is no such MSA -- a
+    single chain, or an object carrying one chain's features alone -- and the caller
+    then folds the chains unpaired.
+    """
+    if not isinstance(feature_dict, Mapping) or len(sequences) < 2:
+        return None
+    merged_msa = feature_dict.get("msa")
+    asym_id = feature_dict.get("asym_id")
+    if merged_msa is None or asym_id is None:
+        return None
+    try:
+        split = split_af2_complex_msa_into_chain_a3ms(
+            merged_msa,
+            list(sequences),
+            num_alignments=feature_dict.get("num_alignments"),
+            deletion_matrix=(
+                feature_dict.get("deletion_matrix")
+                if feature_dict.get("deletion_matrix") is not None
+                else feature_dict.get("deletion_matrix_int")
+            ),
+            asym_id=asym_id,
+        )
+    except (ValueError, KeyError) as error:
+        raise JobBuildError(
+            f"The merged MSA of this complex cannot be split by chain: {error}"
+        ) from error
+    return tuple((chain.paired_a3m, chain.unpaired_a3m) for chain in split)
+
+
 def write_chain_alignments(
-    *, job: Mapping[str, Any], directory: Path, stem: str
+    *, job: Mapping[str, Any], directory: Path, stem: str, feature_dict: Any = None
 ) -> tuple[str, ...]:
     """Write the job's own alignments as A3M files, for a binary that reads those.
 
@@ -232,6 +277,10 @@ def write_chain_alignments(
     rows in ``--paired-a3m``, and merges them as AlphaFold-Multimer does. The rows
     written are the job's own, so the fold uses the MSAs AlphaPulldown prepared
     rather than a search of its own.
+
+    The rows come from the multimer's merged MSA where there is one, since that is
+    where AlphaPulldown has already paired them; the job's own ``pairedMsa`` is not
+    paired row by row and is never written as if it were.
 
     A chain whose own rows are empty is written as its query row alone, because the
     binaries count the files against the chains and read a missing one as a request to
@@ -244,6 +293,9 @@ def write_chain_alignments(
     chains = chain_alignments(job)
     if not any(chain.unpaired_msa or chain.paired_msa for chain in chains):
         return ()
+    merged = complex_chain_a3ms(
+        feature_dict=feature_dict, sequences=[chain.sequence for chain in chains]
+    )
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -253,11 +305,14 @@ def write_chain_alignments(
     for position, chain in enumerate(chains):
         name = f"{stem}.{chain_id(position)}"
         unpaired = directory / f"{name}.a3m"
-        # A chain of its own has no paired rows to merge, and AlphaFold 2 pairs rows
-        # only across the chains of a complex.
-        paired_text = chain.paired_msa if len(chains) > 1 else ""
+        if merged is not None:
+            paired_text, unpaired_text = merged[position]
+        else:
+            # Only the merged MSA knows which row pairs with which, so without one the
+            # chain is folded on its own rows alone.
+            paired_text, unpaired_text = "", chain.unpaired_msa
         unpaired.write_text(
-            chain.unpaired_msa or f">query\n{chain.sequence}\n", encoding="utf-8"
+            unpaired_text or f">query\n{chain.sequence}\n", encoding="utf-8"
         )
         unpaired_paths.append(str(unpaired))
         if paired_text:
