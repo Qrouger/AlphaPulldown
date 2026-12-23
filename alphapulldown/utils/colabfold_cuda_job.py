@@ -12,6 +12,12 @@ Two things here are easy to get wrong in a way nothing reports:
   AlphaPulldown prepared, or from none at all. Every chain therefore carries an
   explicit ``unpairedMsa``/``pairedMsa``, and a chain whose query row does not match
   its own sequence is rejected rather than written.
+* **``cf-af2`` reads those alignments from files, not from the job.** AlphaFold 2 and
+  AlphaFold 3 merge an alignment differently, so ``cf-af2`` refuses a job carrying
+  AlphaFold 3's inline rows rather than folding on a merge that is not its own. The
+  same rows are written out as A3M files by :func:`write_chain_alignments` and named
+  with ``--a3m``/``--paired-a3m``, which keeps the fold on AlphaPulldown's own MSAs
+  instead of a fresh search.
 * **A homo-oligomer is several chains, not one.** AlphaPulldown repeats an interactor
   per copy; each copy becomes its own chain with its own id, and shares the
   alignment of the interactor it came from.
@@ -183,6 +189,98 @@ def build_job(
         "modelSeeds": [int(seed) for seed in seeds],
         "sequences": sequences,
     }
+
+
+@dataclasses.dataclass(frozen=True)
+class ChainAlignment:
+    """One chain copy's sequence and the two alignments a fold may be run on."""
+
+    sequence: str
+    unpaired_msa: str
+    paired_msa: str
+
+
+def chain_alignments(job: Mapping[str, Any]) -> list[ChainAlignment]:
+    """Every chain copy's alignments, in the job's own chain order.
+
+    A protein whose ``id`` is a list is several copies of one chain sharing one
+    alignment, which is how AlphaFold 3 writes a homo-oligomer; the binaries count
+    the copies, so each is one entry here.
+    """
+    alignments: list[ChainAlignment] = []
+    for entry in job.get("sequences", ()):
+        protein = entry.get("protein") if isinstance(entry, Mapping) else None
+        if not isinstance(protein, Mapping) or not protein.get("sequence"):
+            continue
+        identifier = protein.get("id")
+        copies = len(identifier) if isinstance(identifier, (list, tuple)) else 1
+        chain = ChainAlignment(
+            sequence=str(protein["sequence"]),
+            unpaired_msa=str(protein.get("unpairedMsa") or ""),
+            paired_msa=str(protein.get("pairedMsa") or ""),
+        )
+        alignments.extend([chain] * max(1, copies))
+    return alignments
+
+
+def write_chain_alignments(
+    *, job: Mapping[str, Any], directory: Path, stem: str
+) -> tuple[str, ...]:
+    """Write the job's own alignments as A3M files, for a binary that reads those.
+
+    ``cf-af2`` takes one alignment per chain copy in ``--a3m`` and a complex's paired
+    rows in ``--paired-a3m``, and merges them as AlphaFold-Multimer does. The rows
+    written are the job's own, so the fold uses the MSAs AlphaPulldown prepared
+    rather than a search of its own.
+
+    A chain whose own rows are empty is written as its query row alone, because the
+    binaries count the files against the chains and read a missing one as a request to
+    search. The paired rows are written for a complex only: AlphaFold 2 pairs nothing
+    in a single chain.
+
+    Returns the flags naming the files, or ``()`` when the job carries no alignment at
+    all -- there is then nothing to name, and the job itself is not refused.
+    """
+    chains = chain_alignments(job)
+    if not any(chain.unpaired_msa or chain.paired_msa for chain in chains):
+        return ()
+
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+
+    unpaired_paths: list[str] = []
+    paired_paths: list[str] = []
+    for position, chain in enumerate(chains):
+        name = f"{stem}.{chain_id(position)}"
+        unpaired = directory / f"{name}.a3m"
+        # A chain of its own has no paired rows to merge, and AlphaFold 2 pairs rows
+        # only across the chains of a complex.
+        paired_text = chain.paired_msa if len(chains) > 1 else ""
+        unpaired.write_text(
+            chain.unpaired_msa or f">query\n{chain.sequence}\n", encoding="utf-8"
+        )
+        unpaired_paths.append(str(unpaired))
+        if paired_text:
+            paired = directory / f"{name}.paired.a3m"
+            paired.write_text(paired_text, encoding="utf-8")
+            paired_paths.append(str(paired))
+        else:
+            # An empty field, so the files still line up with the chains: this chain
+            # has no paired rows, the chains after it do.
+            paired_paths.append("")
+
+    for written in (*unpaired_paths, *paired_paths):
+        if "," in written:
+            raise JobBuildError(
+                f"{written} holds a comma, which separates one alignment from the "
+                "next on the binary's command line. Fold from a directory whose path "
+                "has none."
+            )
+
+    flags = [f"--a3m={','.join(unpaired_paths)}"]
+    if any(paired_paths):
+        flags.append(f"--paired-a3m={','.join(paired_paths)}")
+    return tuple(flags)
 
 
 def write_job(job: Mapping[str, Any], path: Path) -> Path:
