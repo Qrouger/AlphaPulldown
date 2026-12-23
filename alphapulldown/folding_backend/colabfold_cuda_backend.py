@@ -373,7 +373,12 @@ class ColabFoldCudaBackend(FoldingBackend):
         if runner.is_af2 and "--a3m" not in runner.overridden_flags:
             try:
                 input_args = write_chain_alignments(
-                    job=job, directory=job_dir, stem=name
+                    job=job,
+                    directory=job_dir,
+                    stem=name,
+                    # A multimer's merged MSA: where the paired rows come from, since
+                    # it is the one AlphaPulldown has already paired by species.
+                    feature_dict=getattr(obj, "feature_dict", None),
                 )
             except JobBuildError as error:
                 raise ColabFoldCudaError(f"{name}: {error}") from error
