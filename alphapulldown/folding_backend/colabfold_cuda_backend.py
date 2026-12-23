@@ -47,6 +47,7 @@ from alphapulldown.utils.colabfold_cuda_job import (
     build_job,
     chains_from_interactors,
     job_sequences,
+    write_chain_alignments,
     write_job,
 )
 from alphapulldown.utils.colabfold_cuda_outputs import (
@@ -230,6 +231,9 @@ class _PreparedFold:
     output_dir: Path
     sequences: list[str]
     source_object: Any
+    # Flags naming this fold's own input, beside its job file: cf-af2's --a3m and
+    # --paired-a3m, which differ per fold where the runner's flags are the batch's.
+    input_args: tuple[str, ...] = ()
 
 
 class ColabFoldCudaBackend(FoldingBackend):
@@ -361,6 +365,21 @@ class ColabFoldCudaBackend(FoldingBackend):
                 job_path,
             )
 
+        # cf-af2 refuses a job whose chains carry AlphaFold 3's inline alignments,
+        # because the two lineages merge an alignment differently. The same rows go
+        # out as A3M files it does read, so the fold still runs on the MSAs
+        # AlphaPulldown prepared rather than on a search of the binary's own.
+        input_args: tuple[str, ...] = ()
+        if runner.is_af2 and "--a3m" not in runner.overridden_flags:
+            try:
+                input_args = write_chain_alignments(
+                    job=job, directory=job_dir, stem=name
+                )
+            except JobBuildError as error:
+                raise ColabFoldCudaError(f"{name}: {error}") from error
+            if input_args:
+                logging.info("%s: alignments for cf-af2: %s", name, " ".join(input_args))
+
         suffix = ".pdb" if runner.layout == "af2" else ".cif"
         out_path = output_dir / f"{name}{suffix}"
         return _PreparedFold(
@@ -370,6 +389,7 @@ class ColabFoldCudaBackend(FoldingBackend):
             output_dir=output_dir,
             sequences=sequences,
             source_object=obj,
+            input_args=input_args,
         )
 
     # -- folding ------------------------------------------------------------------
@@ -380,6 +400,7 @@ class ColabFoldCudaBackend(FoldingBackend):
             str(runner.binary),
             f"--job={fold.job_path}",
             f"--out={fold.out_path}",
+            *fold.input_args,
             *runner.fold_arguments(),
         ]
         _run(command)
@@ -394,8 +415,16 @@ class ColabFoldCudaBackend(FoldingBackend):
         lines_path = lines_dir / "batch.txt"
         lines_path.write_text(
             "".join(
-                f"{shlex.quote(str(fold.out_path))} "
-                f"--job={shlex.quote(str(fold.job_path))}\n"
+                " ".join(
+                    (
+                        shlex.quote(str(fold.out_path)),
+                        f"--job={shlex.quote(str(fold.job_path))}",
+                        # A line may name its own input, and each fold's alignments
+                        # are its own; the command's flags reach every line.
+                        *(shlex.quote(argument) for argument in fold.input_args),
+                    )
+                )
+                + "\n"
                 for fold in folds
             ),
             encoding="utf-8",
