@@ -169,9 +169,6 @@ def main(argv):
             ),
             "--model_names": FLAGS.model_names,
             "--compress_result_pickles": FLAGS.compress_result_pickles,
-            # Without it every job draws a fresh seed, and the seed chooses which MSA
-            # rows become cluster centres: two runs of one interaction then differ.
-            "--random_seed": FLAGS.random_seed,
             "--num_diffusion_samples": getattr(FLAGS, "num_diffusion_samples", None),
             "--num_seeds": getattr(FLAGS, "num_seeds", None),
             "--save_distogram": getattr(FLAGS, "save_distogram", None),
